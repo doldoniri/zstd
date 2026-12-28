@@ -523,6 +523,7 @@ struct FIO_ctx_s {
     int nbFilesProcessed;
     size_t totalBytesInput;
     size_t totalBytesOutput;
+    unsigned long long totalBytesDecoded;
 };
 
 static int FIO_shouldDisplayFileSummary(FIO_ctx_t const* fCtx)
@@ -595,6 +596,7 @@ FIO_ctx_t* FIO_createContext(void)
     ret->nbFilesProcessed = 0;
     ret->totalBytesInput = 0;
     ret->totalBytesOutput = 0;
+    ret->totalBytesDecoded = 0;
     return ret;
 }
 
@@ -3191,7 +3193,8 @@ FIO_decompressLz4Frame(dRess_t* ress, const char* srcFileName)
  */
 static int FIO_decompressFrames(FIO_ctx_t* const fCtx,
                                 dRess_t ress, const FIO_prefs_t* const prefs,
-                                const char* dstFileName, const char* srcFileName)
+                                const char* dstFileName, const char* srcFileName,
+                                unsigned long long* decodedBeforeCopy)
 {
     unsigned readSomething = 0;
     unsigned long long filesize = 0;
@@ -3223,6 +3226,7 @@ static int FIO_decompressFrames(FIO_ctx_t* const fCtx,
         readSomething = 1;   /* there is at least 1 byte in srcFile */
         if (ress.readCtx->srcBufferLoaded < toRead) { /* not enough input to check magic number */
             if (passThrough) {
+                *decodedBeforeCopy = filesize;
                 return FIO_passThrough(&ress);
             }
             DISPLAYLEVEL(1, "zstd: %s: unknown header \n", srcFileName);
@@ -3261,6 +3265,7 @@ static int FIO_decompressFrames(FIO_ctx_t* const fCtx,
             return 1;
 #endif
         } else if (passThrough) {
+            *decodedBeforeCopy = filesize;
             return FIO_passThrough(&ress);
         } else {
             DISPLAYLEVEL(1, "zstd: %s: unsupported format \n", srcFileName);
@@ -3268,7 +3273,7 @@ static int FIO_decompressFrames(FIO_ctx_t* const fCtx,
     }   }  /* for each frame */
 
     /* Final Status */
-    fCtx->totalBytesOutput += (size_t)filesize;
+    fCtx->totalBytesDecoded += filesize;
     DISPLAY_PROGRESS("\r%79s\r", "");
     if (FIO_shouldDisplayFileSummary(fCtx))
         DISPLAY_SUMMARY("%-20s: %llu bytes \n", srcFileName, filesize);
@@ -3289,7 +3294,8 @@ static int FIO_decompressDstFile(FIO_ctx_t* const fCtx,
                                  int dstDir,
                                  const char* dstFileName,
                                  const char* srcFileName,
-                                 const stat_t* srcFileStat)
+                                 const stat_t* srcFileStat,
+                                 unsigned long long* decodedBeforeCopy)
 {
     int result = 1;
     int releaseDstFile = 0;
@@ -3330,7 +3336,7 @@ static int FIO_decompressDstFile(FIO_ctx_t* const fCtx,
         addHandler(dstDir, dstFileName, dstFileStatValid ? &dstFileStat : NULL);
     }
 
-    result = FIO_decompressFrames(fCtx, ress, prefs, dstFileName, srcFileName);
+    result = FIO_decompressFrames(fCtx, ress, prefs, dstFileName, srcFileName, decodedBeforeCopy);
 
     if (releaseDstFile) {
         clearHandler();
@@ -3373,6 +3379,7 @@ static int FIO_decompressSrcFile(FIO_ctx_t* const fCtx, FIO_prefs_t* const prefs
     int dstDir = -1;
     int result = 1;
     U64 fileSize = UTIL_FILESIZE_UNKNOWN;
+    unsigned long long decodedBeforeCopy = 0;  /* Only count decoded frames if the entire file succeeds. */
 
     if (UTIL_isDirectory(srcFileName)) {
         DISPLAYLEVEL(1, "zstd: %s is a directory -- ignored \n", srcFileName);
@@ -3404,7 +3411,8 @@ static int FIO_decompressSrcFile(FIO_ctx_t* const fCtx, FIO_prefs_t* const prefs
 
     AIO_ReadPool_setFile(ress.readCtx, srcFile);
 
-    result = FIO_decompressDstFile(fCtx, prefs, ress, dstDir, dstFileName, srcFileName, &srcFileStat);
+    result = FIO_decompressDstFile(fCtx, prefs, ress, dstDir, dstFileName, srcFileName,
+                                   &srcFileStat, &decodedBeforeCopy);
 
     AIO_ReadPool_setFile(ress.readCtx, NULL);
 
@@ -3426,6 +3434,7 @@ static int FIO_decompressSrcFile(FIO_ctx_t* const fCtx, FIO_prefs_t* const prefs
             DISPLAYLEVEL(1, "zstd: %s: %s \n", srcFileName, strerror(errno));
             result = 1;
     }   }
+    if (result == 0) fCtx->totalBytesDecoded += decodedBeforeCopy;
 cleanup:
     UTIL_closeParentDir(dstDir, srcDir);
     UTIL_closeParentDir(srcDir, -1);
@@ -3687,7 +3696,7 @@ FIO_decompressMultipleFilenames(FIO_ctx_t* const fCtx,
     if (FIO_shouldDisplayMultipleFileSummary(fCtx)) {
         DISPLAY_PROGRESS("\r%79s\r", "");
         DISPLAY_SUMMARY("%d files decompressed : %6llu bytes total \n",
-            fCtx->nbFilesProcessed, (unsigned long long)fCtx->totalBytesOutput);
+            fCtx->nbFilesProcessed, fCtx->totalBytesDecoded);
     }
 
     FIO_freeDResources(ress);
