@@ -2019,6 +2019,29 @@ rm -rf tmp*
 
 println "\n===>   large files tests "
 
+println "test: multi-file decompression total at 4 GiB"
+# Build two 2 GiB inputs by repeating a small compressed frame.
+datagen -g2M -P100 | zstd -q --no-check -c > tmp1.zst
+for _ in 1 2 3 4 5; do
+    cat tmp1.zst tmp1.zst tmp1.zst tmp1.zst > tmp2.zst
+    mv tmp2.zst tmp1.zst
+done
+cp tmp1.zst tmp2.zst
+zstd -t --no-progress tmp1.zst tmp2.zst 2> tmplog
+$GREP "2 files decompressed : 4294967296 bytes total" tmplog || { cat tmplog >&2; exit 1; }
+
+# A single input decodes to 4 GiB + 3 before switching to pass-through.
+# Count the last 3-byte frame again in a separate file, but not the raw tail.
+printf 'abc' | zstd -q -c > tmp3.zst
+# Cover incomplete headers (1-3 bytes) and an unrecognized magic number.
+for tail in x xy xyz 'raw!'; do
+    cat tmp1.zst tmp2.zst tmp3.zst > tmp4.zst
+    printf '%s' "$tail" >> tmp4.zst
+    zstd -t --pass-through --no-progress tmp4.zst tmp3.zst 2> tmplog
+    $GREP "2 files decompressed : 4294967302 bytes total" tmplog || { cat tmplog >&2; exit 1; }
+done
+rm -f tmp1.zst tmp2.zst tmp3.zst tmp4.zst tmplog
+
 roundTripTest -g270000000 1
 roundTripTest -g250000000 2
 roundTripTest -g230000000 3
