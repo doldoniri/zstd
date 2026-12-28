@@ -2022,7 +2022,7 @@ println "\n===>   large files tests "
 println "test: multi-file decompression total at 4 GiB"
 # Build two 2 GiB inputs by repeating a small compressed frame.
 datagen -g2M -P100 | zstd -q --no-check -c > tmp1.zst
-for i in 1 2 3 4 5; do
+for _ in 1 2 3 4 5; do
     cat tmp1.zst tmp1.zst tmp1.zst tmp1.zst > tmp2.zst
     mv tmp2.zst tmp1.zst
 done
